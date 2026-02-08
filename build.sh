@@ -14,6 +14,7 @@ IMAGE_SIZE_MB="${IMAGE_SIZE_MB:-512}"
 CROSS_COMPILE="${CROSS_COMPILE:-aarch64-linux-gnu-}"
 WORK_DIR="${WORK_DIR:-/build/work}"
 OUTPUT_DIR="${OUTPUT_DIR:-/build/output}"
+ROOT_PASSWORD="${ROOT_PASSWORD:-alpine}"
 
 ALPINE_MIRROR="https://dl-cdn.alpinelinux.org/alpine"
 ALPINE_RELEASE="v${ALPINE_VERSION}"
@@ -95,7 +96,74 @@ build_fip() {
     (cd "$fip_dir" && ./build-fip.sh "${BOARD}" "${WORK_DIR}/u-boot-bins/u-boot.bin" "$fip_output")
 }
 
-# --- Step 4: Create the SD card image ---
+# --- Step 4: Create headless overlay ---
+create_overlay() {
+    local ovl="${WORK_DIR}/overlay"
+    local ovl_tarball="${WORK_DIR}/headless.apkovl.tar.gz"
+    if [ -f "$ovl_tarball" ]; then
+        info "Overlay already built"
+        return
+    fi
+    info "Creating headless overlay"
+    rm -rf "$ovl"
+    mkdir -p \
+        "$ovl/etc/apk" \
+        "$ovl/etc/network" \
+        "$ovl/etc/runlevels/sysinit" \
+        "$ovl/etc/runlevels/boot" \
+        "$ovl/etc/runlevels/default" \
+        "$ovl/etc/runlevels/shutdown" \
+        "$ovl/etc/local.d"
+
+    # Package list
+    cat > "$ovl/etc/apk/world" <<EOF
+alpine-base
+dropbear
+EOF
+
+    # Hostname
+    echo "bananapi-m5" > "$ovl/etc/hostname"
+
+    # Network: DHCP on eth0
+    cat > "$ovl/etc/network/interfaces" <<EOF
+auto lo
+iface lo inet loopback
+
+auto eth0
+iface eth0 inet dhcp
+EOF
+
+    # Runlevel symlinks — sysinit
+    for svc in devfs dmesg hwdrivers mdev modloop; do
+        ln -s /etc/init.d/$svc "$ovl/etc/runlevels/sysinit/$svc"
+    done
+
+    # Runlevel symlinks — boot
+    for svc in bootmisc hostname hwclock modules networking sysctl syslog; do
+        ln -s /etc/init.d/$svc "$ovl/etc/runlevels/boot/$svc"
+    done
+
+    # Runlevel symlinks — default (dropbear)
+    ln -s /etc/init.d/dropbear "$ovl/etc/runlevels/default/dropbear"
+
+    # Runlevel symlinks — shutdown
+    for svc in killprocs mount-ro savecache; do
+        ln -s /etc/init.d/$svc "$ovl/etc/runlevels/shutdown/$svc"
+    done
+
+    # First-boot script: set root password
+    cat > "$ovl/etc/local.d/headless.start" <<EOF
+#!/bin/sh
+echo "root:${ROOT_PASSWORD}" | chpasswd
+EOF
+    chmod +x "$ovl/etc/local.d/headless.start"
+
+    # Pack the overlay
+    tar --owner=0 --group=0 -czf "$ovl_tarball" -C "$ovl" .
+    info "Overlay created: $ovl_tarball"
+}
+
+# --- Step 5: Create the SD card image ---
 create_image() {
     local img="${OUTPUT_DIR}/${IMAGE_NAME}"
     local fip="${WORK_DIR}/fip-output/u-boot.bin.sd.bin"
@@ -126,6 +194,11 @@ EOF
     # Prepare Alpine rootfs in staging directory
     info "Extracting Alpine rootfs to staging"
     tar xzf "${WORK_DIR}/alpine/${ALPINE_TARBALL}" -C "${staging}"
+
+    # Replace stock overlay with headless overlay
+    info "Installing headless overlay"
+    rm -f "${staging}"/*.apkovl.tar.gz
+    cp "${WORK_DIR}/headless.apkovl.tar.gz" "${staging}/"
 
     # Write extlinux.conf
     mkdir -p "${staging}/extlinux"
@@ -166,6 +239,7 @@ main() {
     download_alpine
     build_uboot
     build_fip
+    create_overlay
     create_image
 
     info "Done! Flash with:"
