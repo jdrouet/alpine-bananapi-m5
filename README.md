@@ -67,12 +67,21 @@ sudo dd if=output/alpine-bananapi-m5.img of=/dev/sdX bs=1M status=progress
 sync
 ```
 
-### Boot
+### Boot (headless)
+
+No serial console or HDMI needed. The image is pre-configured for headless access:
 
 1. Insert the SD card into the Banana Pi M5
-2. Connect a serial console (UART) at 115200 baud to `ttyAML0`, or connect HDMI
-3. Power on — Alpine will boot into diskless mode
-4. Run `setup-alpine` to complete installation
+2. Connect an Ethernet cable to your network
+3. Power on — Alpine will boot, obtain a DHCP lease, and start SSH
+4. Find the board's IP address (check your router's DHCP leases, or scan with `nmap -sn 192.168.1.0/24`)
+5. Connect via SSH:
+   ```sh
+   ssh root@<ip>
+   ```
+6. Run `setup-alpine` to complete installation
+
+**Default credentials:** `root` / `alpine` — change the password immediately after first login.
 
 ## Configuration
 
@@ -94,6 +103,7 @@ docker run --rm \
 | `CROSS_COMPILE` | `aarch64-linux-gnu-` | Cross-compiler prefix |
 | `WORK_DIR` | `/build/work` | Build working directory |
 | `OUTPUT_DIR` | `/build/output` | Output directory for final image |
+| `ROOT_PASSWORD` | `alpine` | Root password for headless SSH access |
 
 ## How it works
 
